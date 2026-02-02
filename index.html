@@ -1,0 +1,343 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Ripple Lifecycle</title>
+<style>
+  html,body{margin:0;height:100%;background:#06080f;overflow:hidden}
+  canvas{display:block;width:100vw;height:100vh}
+  .hud{
+    position:fixed;left:12px;top:12px;right:12px;
+    color:rgba(230,240,255,.78);
+    font:13px/1.4 system-ui,-apple-system,sans-serif;
+    text-shadow:0 2px 10px rgba(0,0,0,.6);
+    user-select:none;pointer-events:none;
+    display:flex;gap:10px;flex-wrap:wrap;align-items:center;
+  }
+  .pill{
+    padding:6px 10px;border-radius:999px;
+    background:rgba(255,255,255,0.06);
+    border:1px solid rgba(255,255,255,0.10);
+    backdrop-filter: blur(6px);
+  }
+  .kbd{
+    padding:2px 6px;border-radius:6px;
+    border:1px solid rgba(255,255,255,0.18);
+    background:rgba(0,0,0,0.25);
+    font-weight:700;
+  }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<script>
+(() => {
+  const canvas = document.getElementById("c");
+  const ctx = canvas.getContext("2d");
+  const DPR = Math.min(2.5, window.devicePixelRatio || 1);
+
+  function resize(){
+    canvas.width  = Math.floor(innerWidth * DPR);
+    canvas.height = Math.floor(innerHeight * DPR);
+    canvas.style.width  = innerWidth + "px";
+    canvas.style.height = innerHeight + "px";
+  }
+  addEventListener("resize", resize, {passive:true});
+  resize();
+
+  // --- tiny utils
+  const clamp = (x,a,b)=>Math.max(a,Math.min(b,x));
+  const rand  = (a=1,b=0)=>Math.random()*(a-b)+b;
+  const lerp  = (a,b,t)=>a+(b-a)*t;
+  const smooth = (t)=>t*t*(3-2*t); // smoothstep 0..1
+
+  let paused = false;
+  let tick = 0;
+
+  const ripples = [];
+
+  function addRipple(x,y,hue=null){
+   const life = rand(260, 360);              // frames
+   const isFlower = Math.random() < 0.10; // ← 花になる確率（18%）
+
+ripples.push({
+  x, y,
+  age: 0,
+  life,
+  hue: hue ?? (tick*0.7 % 360),
+  baseW: rand(1.0, 1.8),
+  baseSpeed: rand(2.0, 3.2),
+  seed: Math.random()*9999,
+  petals: 3 + Math.floor(Math.random()*6),
+  twist: rand(1.0, 2.5),
+  arcs: 4 + Math.floor(Math.random()*8),
+  isFlower
+});
+
+
+  }
+
+  function toCanvas(e){
+    const r = canvas.getBoundingClientRect();
+    return { x:(e.clientX-r.left)*DPR, y:(e.clientY-r.top)*DPR };
+  }
+
+  // Input
+  let dragging = false;
+  canvas.addEventListener("pointerdown", e=>{
+    dragging = true;
+    canvas.setPointerCapture(e.pointerId);
+    const p = toCanvas(e);
+    addRipple(p.x, p.y);
+  }, {passive:true});
+
+  canvas.addEventListener("pointermove", e=>{
+    if(!dragging) return;
+    if(tick % 3 !== 0) return;
+    const p = toCanvas(e);
+    addRipple(p.x, p.y, (tick*1.2)%360);
+  }, {passive:true});
+
+  canvas.addEventListener("pointerup", ()=> dragging=false, {passive:true});
+  canvas.addEventListener("pointercancel", ()=> dragging=false, {passive:true});
+
+  addEventListener("keydown", (e)=>{
+    if(e.key === " "){ paused = !paused; e.preventDefault(); }
+    if(e.key.toLowerCase()==="r"){ ripples.length = 0; }
+    if(e.key.toLowerCase()==="s"){ screenshot(); }
+  });
+
+  function screenshot(){
+    try{
+      const a = document.createElement("a");
+      a.download = "ripple_lifecycle.png";
+      a.href = canvas.toDataURL("image/png");
+      a.click();
+    }catch(_){}
+  }
+
+  function fadeBackground(){
+    ctx.fillStyle = "rgba(6,8,15,0.10)";
+    ctx.fillRect(0,0,canvas.width,canvas.height);
+  }
+
+  function vignette(){
+    const g = ctx.createRadialGradient(
+      canvas.width*0.5, canvas.height*0.5, Math.min(canvas.width, canvas.height)*0.18,
+      canvas.width*0.5, canvas.height*0.5, Math.max(canvas.width, canvas.height)*0.75
+    );
+    g.addColorStop(0, "rgba(0,0,0,0)");
+    g.addColorStop(1, "rgba(0,0,0,0.42)");
+    ctx.fillStyle = g;
+    ctx.fillRect(0,0,canvas.width,canvas.height);
+  }
+
+  // Draw stages:
+  // p = age/life
+  // 0..0.22  Circle
+  // 0.22..0.58 Flower
+  // 0.58..0.78 Collapse (broken arcs)
+  // 0.78..1.00 Fog (particles)
+  function drawRipple(r){
+    const p = r.age / r.life;          // 0..1
+    const alive = 1 - p;
+// Particle fade (last phase)
+const wParticle = clamp((p - 0.84) / 0.16, 0, 1);
+
+    // Base radius grows, then eases
+    // Grow the radius steadily until ~75% of life, then mostly stop growing (so fade feels natural)
+const grow = smooth(clamp(p / 0.75, 0, 1));
+const rad  = lerp(0, Math.min(canvas.width, canvas.height)*0.42, grow);
+
+
+    // Stage weights
+   // If it's NOT a flower ripple, keep the circle present almost the whole time (until fog takes over)
+const wCircle = r.isFlower
+  ? clamp((0.22 - p) / 0.22, 0, 1)
+  : clamp((0.92 - p) / 0.92, 0, 1);
+
+    const wFlower  = clamp((p - 0.18) / 0.18, 0, 1) * clamp((0.62 - p)/0.20, 0, 1);
+    const wCollapse = 0;
+    const wFog     = clamp((p - 0.75) / 0.12, 0, 1);
+
+    // Colors
+    const hueA = r.hue;
+    const hueB = (r.hue + 25) % 360;
+
+    // Brightness mostly early, then fades into mist
+    const alphaBase = clamp(0.05 + alive*0.85, 0.06, 0.95);
+
+    // Make overlaps glow
+    ctx.globalCompositeOperation = "lighter";
+
+    // --- Circle (clean ring)
+    if(wCircle > 0){
+      const a = alphaBase * 0.55 * wCircle;
+      ctx.strokeStyle = `hsla(${hueA}, 90%, 65%, ${a})`;
+      ctx.lineWidth = r.baseW * (2.0 + 3.0*wCircle);
+      ctx.beginPath();
+      ctx.arc(r.x, r.y, rad, 0, Math.PI*2);
+      ctx.stroke();
+    }
+// --- Particle fade (circle dissolves into dots)
+if(wParticle > 0){
+  const a = alphaBase * 0.6 * wParticle;
+  const count = 120 + Math.floor(180 * wParticle);
+
+  for(let i=0;i<count;i++){
+    const ang = (i / count) * Math.PI * 2;
+    const jitter = (Math.random() - 0.5) * 6 * DPR;
+
+    const rr = rad + jitter * 0.3;
+
+    const x = r.x + Math.cos(ang) * rr + rand(1.2, -1.2) * DPR;
+    const y = r.y + Math.sin(ang) * rr + rand(1.2, -1.2) * DPR;
+
+    ctx.fillStyle = `hsla(${r.hue}, 85%, 70%, ${a * (0.15 + Math.random()*0.35)})`;
+    ctx.beginPath();
+    ctx.arc(x, y, (0.6 + Math.random()*1.2) * DPR, 0, Math.PI*2);
+    ctx.fill();
+  }
+}
+
+    // --- Flower (petal distortion + subtle swirl)
+    // --- Flower (rare accent)
+if(wFlower > 0 && r.isFlower){
+      const petals = r.petals;
+      const swirl = r.twist;
+      const a = alphaBase * 0.40 * wFlower;
+
+      // Outer glow
+      ctx.strokeStyle = `hsla(${hueA}, 92%, 66%, ${a*0.22})`;
+      ctx.lineWidth = r.baseW * 6.0;
+      ctx.beginPath();
+      for(let ang=0; ang<=Math.PI*2+0.001; ang+=0.10){
+        const pet = Math.sin(ang*petals + r.seed + tick*0.01) * 0.22;
+        const tw  = Math.sin(ang*2 + r.seed) * 0.06 * swirl;
+        const rr  = rad * (1 + pet + tw);
+        const x = r.x + Math.cos(ang + p*0.8)*rr;
+        const y = r.y + Math.sin(ang + p*0.8)*rr;
+        if(ang===0) ctx.moveTo(x,y); else ctx.lineTo(x,y);
+      }
+      ctx.stroke();
+
+      // Core line
+      ctx.strokeStyle = `hsla(${hueB}, 90%, 68%, ${a})`;
+      ctx.lineWidth = r.baseW * 1.6;
+      ctx.beginPath();
+      for(let ang=0; ang<=Math.PI*2+0.001; ang+=0.08){
+        const pet = Math.sin(ang*petals + r.seed + tick*0.012) * 0.18;
+        const rr  = rad * (1 + pet);
+        const x = r.x + Math.cos(ang + p*0.9)*rr;
+        const y = r.y + Math.sin(ang + p*0.9)*rr;
+        if(ang===0) ctx.moveTo(x,y); else ctx.lineTo(x,y);
+      }
+      ctx.stroke();
+    }
+
+    // --- Collapse (ring breaks into drifting arc fragments)
+    if(wCollapse > 0){
+      const pieces = r.arcs;
+      const a = alphaBase * 0.70 * wCollapse;
+
+      for(let i=0;i<pieces;i++){
+        const base = (i/pieces)*Math.PI*2 + (r.seed*0.4);
+        const span = (Math.PI*2 / pieces) * (0.35 + 0.25*Math.sin(r.seed+i));
+        const drift = (p - 0.58) * 160; // outward drift during collapse
+
+        // each fragment drifts with its own direction
+        const dx = Math.cos(base*1.7 + r.seed) * drift;
+        const dy = Math.sin(base*1.3 + r.seed) * drift;
+
+        // fragment radius gets noisy
+        const rr = rad * (1 + 0.04*Math.sin(base*6 + tick*0.06));
+        const start = base + (tick*0.003);
+        const end   = base + span + (tick*0.003);
+
+        // glow
+        ctx.strokeStyle = `hsla(${hueA}, 92%, 66%, ${a*0.25})`;
+        ctx.lineWidth = r.baseW * 5.5;
+        ctx.beginPath();
+        ctx.arc(r.x+dx, r.y+dy, rr, start, end);
+        ctx.stroke();
+
+        // core
+        ctx.strokeStyle = `hsla(${hueB}, 90%, 70%, ${a})`;
+        ctx.lineWidth = r.baseW * 1.4;
+        ctx.beginPath();
+        ctx.arc(r.x+dx, r.y+dy, rr, start, end);
+        ctx.stroke();
+      }
+    }
+
+    // --- Fog (dusty points around where the ring was)
+    if(wFog > 0){
+      const a = alphaBase * 0.55 * wFog;
+      const count = 140 + Math.floor(220*wFog);
+
+      for(let i=0;i<count;i++){
+        const ang = (i/count)*Math.PI*2 + r.seed*0.2;
+        const jitter = (Math.sin(i*12.9898 + r.seed)*43758.5453)%1; // pseudo-rand-ish
+        const j = (jitter - 0.5) * 2;
+
+        // fog spreads outward with time
+        const spread = lerp(10, 160, clamp((p-0.78)/0.22, 0, 1));
+        const rr = rad + j*spread;
+
+        const x = r.x + Math.cos(ang)*rr + rand(2,-2)*DPR;
+        const y = r.y + Math.sin(ang)*rr + rand(2,-2)*DPR;
+
+        const hue = (r.hue + j*40 + 20) % 360;
+        const alpha = a * (0.10 + 0.35*Math.random());
+
+        ctx.fillStyle = `hsla(${hue}, 85%, 70%, ${alpha})`;
+        ctx.beginPath();
+        ctx.arc(x, y, (0.8 + Math.random()*1.6)*DPR, 0, Math.PI*2);
+        ctx.fill();
+      }
+    }
+
+    ctx.globalCompositeOperation = "source-over";
+  }
+
+  function loop(){
+    requestAnimationFrame(loop);
+    if(paused) return;
+
+    tick++;
+
+    fadeBackground();
+
+    // Update + draw
+    for(let i=ripples.length-1;i>=0;i--){
+      const r = ripples[i];
+      r.age += r.baseSpeed * 0.45; // slower lifecycle
+      drawRipple(r);
+      if(r.age >= r.life) ripples.splice(i,1);
+    }
+
+    vignette();
+  }
+
+  // init
+  ctx.fillStyle = "#06080f";
+  ctx.fillRect(0,0,canvas.width,canvas.height);
+
+  // gentle auto-rain (so it’s alive even if you don’t touch it)
+  setInterval(()=>{
+  if(paused) return;
+  addRipple(
+    Math.random()*canvas.width,
+    Math.random()*canvas.height,
+    (tick*0.6 + Math.random()*60)%360
+  );
+}, 1800);
+
+
+  loop();
+})();
+</script>
+</body>
+</html>
